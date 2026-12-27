@@ -64,14 +64,3 @@ Use `./dev/ci.sh all` for full pre-PR validation when the scope warrants it. Doc
 ## Task References
 
 The architecture map routes task-specific documentation. Consult `docs/book/src/contributing/agent-guidelines.md` only for detailed agent examples, risk and stability policy, skill discovery, and protected operational documents. Do not skip a required contract because it is no longer embedded in this bootstrap file.
-
-## Fork Branch Policy (ant-colony)
-
-This repository is a fork of `zeroclaw-labs/zeroclaw`. Two branches are protected and neither accepts direct pushes.
-
-- `master` is the default branch and the only pull request target. Work on a task branch (`feat/*`, `fix/*`, `ci/*`, or similar) and merge through a pull request with a passing `Fork CI Gate`. Never commit or push to `master` directly.
-- `sync` is a read-only mirror of upstream `master`. Only the sync procedure writes it, fast-forward only. Never commit to it, force-push it, or open a pull request into it.
-- Upstream changes enter `master` only through a merge-commit pull request, either from `sync` or from a short-lived `sync-stage/*` branch that points at an older `sync` commit. Never squash or rebase those pull requests, and never use the GitHub **Sync fork** button or `gh repo sync` on `master`.
-- This fork has no merge queue, and the upstream `CI Required Gate` does not run here. `Fork CI Gate` from `.github/workflows/fork-ci.yml` is the required check.
-
-The full procedure, including staged upstream merges and recovery, is in `docs/book/src/maintainers/fork-branch-policy.md`.
