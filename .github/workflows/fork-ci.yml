@@ -1,0 +1,139 @@
+name: Fork CI
+
+# Fork-only gate for Losmli010/ant-colony. The upstream quality gate runs on
+# Blacksmith runner labels that this fork does not have, so the upstream
+# workflows that need them are disabled in this fork's Actions settings while
+# their files stay unchanged. This workflow supplies the required `Fork CI
+# Gate` check for pull requests into `master` and the post-merge checks on
+# `master`. It runs on GitHub-hosted runners and reuses the checked-in lint
+# and docs scripts. The branch model is documented in
+# docs/book/src/maintainers/fork-branch-policy.md.
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # A pull request diffs against its base. A push has no pending diff, so the
+  # docs gates compare HEAD to itself and skip.
+  BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+
+jobs:
+  gate:
+    name: Fork CI Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Branch policy guard (pull requests target master only)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [ "$BASE_REF" != "master" ]; then
+            echo "::error::Pull requests must target master; this one targets ${BASE_REF}. sync is a read-only upstream mirror."
+            exit 1
+          fi
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+      - id: rust-cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Ensure docs comparison base
+        run: bash scripts/ci/ensure_ci_base.sh "$BASE_SHA"
+      - name: Docs quality gate (markdown lint + em-dash prose check)
+        run: bash scripts/ci/docs_quality_gate.sh
+      - name: Docs link gate (added links)
+        run: bash scripts/ci/docs_links_gate.sh
+      - name: Docs link gate (all internal links)
+        run: python3 scripts/ci/check_internal_docs_links.py
+      - name: Install system dependencies
+        run: bash scripts/ci/apt_install.sh libudev-dev ripgrep
+      - name: Ensure web/dist placeholder exists
+        run: mkdir -p web/dist && touch web/dist/.gitkeep
+      - name: Clippy
+        shell: bash
+        run: |
+          bash scripts/ci/run_clippy.sh \
+            --scope workspace \
+            --summary-title "Lint diagnostics" \
+            --log-name cargo-clippy.log
+        env:
+          RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+      - name: Comment hygiene gate (no issue refs / review notes / truncation artifacts)
+        run: |
+          bash scripts/ci/comment_hygiene_gate.test.sh
+          bash scripts/ci/comment_hygiene_gate.sh
+
+  sync-state:
+    name: Fork Sync State
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+      - name: Report the upstream backlog and verify staged sync merges
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! git fetch --no-tags origin sync; then
+            echo "::warning::The sync branch is missing; create it from upstream/master before the next sync."
+            exit 0
+          fi
+          backlog="$(git rev-list --count HEAD..origin/sync)"
+          {
+            echo "### Upstream sync state"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| sync commits not yet in master | \`${backlog}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "sync commits not yet merged into master: ${backlog}"
+
+          # A merged pull request whose head is part of the sync history was a
+          # staged upstream merge. It must have landed as a merge commit, or the
+          # next stage re-applies the same range.
+          merged="$(mktemp)"
+          gh pr list --repo "$GITHUB_REPOSITORY" --base master --state merged --limit 10 \
+            --json number,headRefOid,mergeCommit \
+            --jq '.[] | [.number, .headRefOid, (.mergeCommit.oid // "")] | @tsv' > "$merged"
+          while IFS=$'\t' read -r number head merge; do
+            if ! git merge-base --is-ancestor "$head" origin/sync 2>/dev/null; then
+              continue
+            fi
+            if [ -z "$merge" ]; then
+              echo "::error::Pull request #${number} merged upstream history without a merge commit (rebase merge)."
+              exit 1
+            fi
+            parents="$(git rev-list --parents -n 1 "$merge" | wc -w | tr -d ' ')"
+            if [ "$parents" -ne 3 ]; then
+              echo "::error::Pull request #${number} squash-merged upstream history. Revert that squash commit through a task-branch pull request, then redo the staged merge with a merge commit."
+              exit 1
+            fi
+          done < "$merged"
+          rm -f "$merged"
+          echo "Recent staged sync merges are merge commits."

@@ -209,6 +209,7 @@
   - [CI & Actions](./maintainers/ci-and-actions.md)
   - [Claude Code Skills](./maintainers/skills.md)
   - [PR workflow](./maintainers/pr-workflow.md)
+  - [Fork branch policy](./maintainers/fork-branch-policy.md)
   - [Reviewer playbook](./maintainers/reviewer-playbook.md)
   - [Labels](./maintainers/labels.md)
   - [Superseding PRs](./maintainers/superseding.md)
